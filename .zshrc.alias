@@ -48,6 +48,8 @@ function y() {
 # Nodejs
 alias pn='pnpm'
 alias psd='pnpm start:dev'
+alias psdb='pnpm start:debug'
+
 
 function now() {
     local day="" month="" year="" hour="" minute=""
@@ -109,13 +111,13 @@ alias cz='cz --name cz_ai commit'
 alias gca='git commit --amend --no-edit'
 
 # Bump the patch version and create a new git tag
-# Usage: bump-patch [suffix]
-#   bump_patch          -> v1.0.15 -> v1.0.16
-#   bump_patch rc        -> v1.0.15 -> v1.0.16-rc
+# Usage: bump_patch [suffix]   (suffix defaults to "rc")
+#   bump_patch          -> v1.0.15 -> v1.0.16-rc
+#   bump_patch stable   -> v1.0.15 -> v1.0.16-stable
 function bump_patch() {
-  local suffix="$1"
+  local suffix="${1:-rc}"
   local latest_tag
-  latest_tag=$(git tag -l "v*.*.*-rc" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+  latest_tag=$(git tag -l "v*.*.*" --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
 
   if [[ -z "$latest_tag" ]]; then
     echo "No existing tags found matching vX.Y.Z" >&2
@@ -130,11 +132,7 @@ function bump_patch() {
   patch=$(echo "$base_version" | cut -d. -f3)
 
   local new_patch=$((patch + 1))
-  local new_tag="v${major}.${minor}.${new_patch}-rc"
-
-  if [[ -n "$suffix" ]]; then
-    new_tag="${new_tag}-${suffix}"
-  fi
+  local new_tag="v${major}.${minor}.${new_patch}-${suffix}"
 
   echo "Latest tag: $latest_tag"
   echo "New tag:    $new_tag"
@@ -369,4 +367,21 @@ function gfont() {
   fi
 
   print "Đã đổi sang $choice, nhấn Cmd+Shift+, để reload"
+}
+
+# Restart every idle claude session in herdr (skips working ones and this terminal)
+function hc-restart-claude() {
+  local address command
+  for address in $(hc ls | jq -r --arg self "${HC_TERMINAL_ID:-}" \
+    '.terminals[] | select(.agent=="claude-code" and .status!="working" and .address!=$self) | .address'); do
+    command=$(hc get "$address" | jq -r '.foreground.argv | join(" ")')
+    # env -u: hc send tags the text when run from an agent terminal, which breaks the shell command
+    env -u HC_TERMINAL_ID hc keys "$address" ctrl+d ctrl+d
+    for _ in {1..20}; do
+      [[ $(hc get "$address" | jq -r '.foreground.argv[0]') == */zsh ]] && break
+      sleep 0.5
+    done
+    env -u HC_TERMINAL_ID hc send "$address" "$command --continue"
+    print "restarted $address"
+  done
 }
