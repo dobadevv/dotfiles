@@ -33,4 +33,6 @@
 .config/herdr-app/mods/*
 !.config/herdr-app/mods/omarchy-*/
 !.config/herdr-app/backgrounds/
-.config/herdr/*.sock
+# herdr: keep only config.toml; sessions, snapshots and locks are runtime state
+.config/herdr/*
+!.config/herdr/config.toml
