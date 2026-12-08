@@ -22,11 +22,4 @@ return {
 			},
 		},
 	},
-
-	{
-		"giusgad/pets.nvim",
-		cmd = { "PetsNew", "PetsNewCustom", "PetsList", "PetsKill", "PetsKillAll", "PetsPauseToggle", "PetsHideToggle", "PetsSleepToggle" },
-		dependencies = { "MunifTanjim/nui.nvim", "edluffy/hologram.nvim" },
-		opts = {},
-	},
 }

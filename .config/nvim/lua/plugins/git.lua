@@ -35,6 +35,9 @@ return {
 			vim.api.nvim_create_autocmd("ColorScheme", { callback = set_claude_diff_colors })
 		end,
 		opts = {
+			file_panel = {
+				win_config = { position = "right", width = 50 },
+			},
 			hooks = {
 				-- Red on the old side, green on the new side, like Claude Code; merge layouts keep the defaults
 				diff_buf_win_enter = function(_, winid, ctx)
@@ -149,4 +152,14 @@ return {
 			{ "<leader>lg", "<CMD>LazyGit<CR>", silent = true, desc = "Open LazyGit" },
 		},
 	},
+    {
+      "polarmutex/git-worktree.nvim",
+      version = "^2",
+      dependencies = { "nvim-lua/plenary.nvim", "nvim-telescope/telescope.nvim" },
+      config = function()
+        require("telescope").load_extension("git_worktree")
+        vim.keymap.set("n", "<leader>gwt", function() require("telescope").extensions.git_worktree.git_worktree() end, { desc = "Switch git worktree" })
+        vim.keymap.set("n", "<leader>gwc", function() require("telescope").extensions.git_worktree.create_git_worktree() end, { desc = "Create git worktree" })
+      end,
+    }
 }
