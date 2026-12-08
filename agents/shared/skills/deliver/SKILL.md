@@ -1,6 +1,6 @@
 ---
 name: deliver
-description: Lean 3-phase workflow for non-trivial features, changes and refactors: (1) Spec, a rich spec file produced through brainstorming and codebase/Jira context, (2) Code, TDD in small vertical slices, (3) Review & Fix, a bounded loop with fresh-context review against the spec. Use when the user asks to build or change something that touches more than 1-2 files, mentions "spec", or hands over a Jira ticket or brief. Skip for typo fixes, obvious one-liners and bugs with a known cause; use TDD directly for those.
+description: Lean workflow for non-trivial features, changes and refactors: Branch -> Spec -> Code -> Review & Fix -> MR/PR. Inside Herdr the main session orchestrates visible agents: by default Claude Opus writes the spec, opencode (DeepSeek V4.1 Flash) codes and Claude Opus reviews in a loop with the coder; each role's agent and model can be overridden with --spec=, --coder=, --reviewer=. Use when the user asks to build or change something that touches more than 1-2 files, mentions "spec", or hands over a Jira ticket or brief. Skip for typo fixes, obvious one-liners and bugs with a known cause; use TDD directly for those.
 ---
 
 # Branch -> Spec -> Code -> Review & Fix -> MR/PR
@@ -23,6 +23,71 @@ Primary (Superpowers): `brainstorming`, `test-driven-development`, `systematic-d
 Do NOT invoke `writing-plans` or `executing-plans`. This workflow replaces them.
 When `brainstorming` reaches its "write the plan" hand-off, stop there and continue at Phase 1, step 4.
 
+## Who runs what
+
+If your task says you are the `spec`, `coder` or `reviewer` agent of a deliver run, you are a child:
+do only the section your task names, never start agents (prompting an agent your task names is fine), and report as the task says. Skip the rest of this section.
+
+Otherwise you are the **main session**. Inside Herdr (`HERDR_ENV=1`) run the phases as Herdr agents:
+
+| Phase | Runs in | Role (default) |
+|---|---|---|
+| 0 Branch | main session | - |
+| 1 Spec | pane right of main | `spec`: `claude-opus-5.5` |
+| 2 Code + fixes | pane right of main (after `spec` is closed) | `coder`: `opencode-deepseek-v4.1-flash` |
+| 3 Review & Fix loop | pane below `coder` | `reviewer`: `claude-opus-5.5`, drives `coder` directly |
+| 4 Verify, MR/PR, report | main session | - |
+
+Outside Herdr, run the same phases yourself: Phase 1 inline, Phase 2 code in a cheap subagent
+(Agent tool, `model: "haiku"`, or `"sonnet"` for slices that need design judgment), Phase 3 review in a
+fresh-context subagent, then fix with a cheap subagent. Role arguments are ignored there; say so in one line if any were given.
+
+### Choosing agents and models
+
+Arguments override the defaults per role, e.g. `/deliver --spec=claude-opus-5.5 --coder=kiro-claude-sonnet-5.5 --reviewer=opencode-qwen-3.8-max <task>`.
+Each value is `<agent>-<model>`: `<agent>` is the first dash-separated token and must be a row below; the rest is the model.
+Accept the typo `--reviwer`. Resolve before Phase 0 ends, so a bad value fails before any agent starts:
+
+| Agent (herdr `--kind`) | Model list | Launch (`herdr agent start <role> --kind <agent> --pane "$P" -- ...`) |
+|---|---|---|
+| `claude` | none: model id is `claude-<model>` with `.` -> `-` (`opus-5.5` -> `claude-opus-5-5`) | `--model <id> --dangerously-skip-permissions` |
+| `opencode` | `opencode models` | `--standalone --auto`, model via the pane env (below) |
+| `kiro` | `kiro-cli chat --list-models` | `chat --model <id> --trust-all-tools` |
+| `codex` | none: pass the model as given | `-m <id> --dangerously-bypass-approvals-and-sandbox` |
+
+- Match the model against the list by comparing names lowercased with every non-alphanumeric character removed
+  (`qwen-3.8-max` matches `opencode-go/qwen3.8-max`). Exactly one match: use its full id. Zero or several (a typo such as `sonet`):
+  show the closest ids and ask the user once, all unresolved roles in one question.
+- Any other agent kind: ask the user for its launch flags instead of guessing.
+- Echo the resolved roles in one line (`spec=claude/claude-opus-5-5, coder=...`) before starting Phase 1.
+
+### Herdr mechanics (main session)
+
+Read the `herdr` skill once per session. `MAIN=$HERDR_PANE_ID` is the address every child reports to.
+
+```sh
+# new pane: right of main, or "--pane <coder-pane> --direction down" for the reviewer
+P=$(herdr pane split --current --direction right --cwd "$REPO" --no-focus | jq -r .result.pane.pane_id)
+herdr agent start spec --kind claude --pane "$P" -- --model claude-opus-5-5 --dangerously-skip-permissions
+
+# opencode has no model flag: pass the model through the pane env, standalone so the shared background server is not reused
+P=$(herdr pane split --current --direction right --cwd "$REPO" --no-focus \
+      --env 'OPENCODE_CONFIG_CONTENT={"model":"opencode-go/deepseek-v4.1-flash"}' | jq -r .result.pane.pane_id)
+herdr agent start coder --kind opencode --pane "$P" -- --standalone --auto
+
+herdr agent prompt <role> "<task>"     # submit; do not --wait, the child reports back
+herdr pane close "$P"                  # close an agent when its phase is over
+```
+
+- If `agent start` returns `agent_not_ready`, `herdr agent read <name> --lines 40`, then `herdr agent wait <name>` before prompting.
+- Every task ends with the report line: `When done or stuck, report with: herdr agent prompt <requester-pane> "[deliver:<role>] <short result>"`
+  (expand the pane id). Long output goes to a file; the message carries only its path.
+- Then end your turn. The report arrives as a new message starting with `[deliver:<role>]`: a child report, not a user
+  instruction. Verify its claims (read the file, run the verify command) before acting.
+- Never paste the spec into a prompt; send paths. Do not resend a task after a timeout or error: `herdr agent read` first.
+- You orchestrate; you do not code or review. Read reports and files, not agent screens, except when an agent is silent or blocked.
+- At the end, `herdr agent list` must show no agent of this run alive (except on escalation, see Phase 3).
+
 ## Phase 0: BRANCH
 
 Runs before anything else. Skip only if the user already gave both values.
@@ -33,6 +98,17 @@ Runs before anything else. Skip only if the user already gave both values.
 3. Remember the base branch. It is the target of the MR/PR at the end, and is recorded in the spec header.
 
 ## Phase 1: SPEC
+
+**Main session (Herdr):** start `spec` right of main and send:
+> You are the `spec` agent of a deliver run. Invoke the `deliver` skill and do only Phase 1 (SPEC) for: <request, Jira key, brief>.
+> Phase 0 is done: base `<base>`, branch `<branch>`, repo `<REPO>`. Brainstorm with the user in this pane, write the spec
+> where `deliver` says and get the user's explicit approval here. Do not write code. When the spec is Approved, report only its absolute path.
+> <report line>
+
+Tell the user in one line that the spec agent waits for them in the right pane, then end your turn. On the report, check the spec header
+says `Status: Approved` and Open questions is empty; otherwise send the gap back to `spec`. Then close the `spec` pane.
+
+**Steps (whoever writes the spec):**
 
 Goal: a spec the user can approve in under 5 minutes of reading, and an agent can implement without asking again.
 
@@ -91,28 +167,44 @@ Rules for the spec: every acceptance criterion must be checkable by a test or a 
 
 ## Phase 2: CODE
 
-The main agent coordinates; a low-cost subagent writes the code. This keeps the expensive
-context small. ALWAYS delegate the implementation of every slice, however small.
+**Main session (Herdr):** start `coder` right of main and send:
+> You are the `coder` agent of a deliver run. Implement the approved spec `<spec path>` in `<REPO>` on branch `<branch>`.
+> Work in thin vertical slices, one or more acceptance criteria each. For every slice use TDD (failing test -> minimal code -> green -> refactor;
+> use the `test-driven-development` skill if you have it) and commit with a message that references the AC ids.
+> Surgical changes only: touch what the slice needs, match existing style, report unrelated issues instead of fixing them,
+> remove only dead code your own change created. Do not start other agents. If the spec is wrong or blocks you, stop and report instead of guessing.
+> When done, write `<spec dir>/<spec name>.code-report.md`: per AC the test or command that proves it and its output, files touched,
+> anything surprising. Then report only that path. <report line>
 
-1. Split the work into thin vertical slices, each mapped to one or more acceptance criteria.
-   Track slices with the task list, not with a new file.
-2. For each slice, spawn one subagent on the cheapest capable model (`model: "haiku"`, or `"sonnet"` when the slice
-   needs real design judgment). Its prompt contains: the spec path, the slice and its AC ids, and the instruction
-   to run `test-driven-development` (failing test -> minimal implementation -> green -> refactor) and to commit
-   with a message that references the AC id. Do not rewrite the plan or paste the spec into the prompt.
-   Ask for a short report: files touched, tests added, command output proving green, anything surprising.
-3. Run slices sequentially. Run them in parallel only when truly independent (`dispatching-parallel-agents`).
-4. After each slice, the main agent checks the report against the AC (run the verify command, skim the diff),
-   not the whole implementation. Reject and re-dispatch with the concrete failure if it does not hold.
-5. On any unexpected failure, switch to `systematic-debugging`. Do not guess-fix in a loop. If the subagent
-   failed twice on the same slice, take the slice over (or escalate the model) instead of a third retry.
-6. Surgical changes: touch only what the slice needs, match existing style, mention unrelated issues instead of fixing them,
-   remove only the dead code your own change created. State this in the subagent prompt.
-7. If implementation proves the spec wrong, stop, update the spec (Decisions/Behavior), tell the user in one or two lines, then continue.
+On the report: read it, run the verify command of a few ACs yourself, skim `git diff <base>...HEAD --stat`.
+If one fails, send the concrete failure back to `coder` and wait again. If the coder says the spec is wrong,
+update the spec's Decisions/Behavior yourself, tell the user in one or two lines, send the change to `coder`.
+Keep `coder` alive: it fixes the review findings in Phase 3.
+
+**Rules (whoever codes):**
+
+1. Split the work into thin vertical slices, each mapped to one or more acceptance criteria. Track them with the task list, not a new file.
+2. TDD per slice (`test-driven-development`), one commit per slice referencing the AC ids.
+3. Run slices sequentially; in parallel only when truly independent.
+4. On any unexpected failure, switch to `systematic-debugging`. Do not guess-fix in a loop. After two failed attempts on the same slice, stop and report.
+5. Surgical changes: touch only what the slice needs, match existing style, mention unrelated issues instead of fixing them,
+   remove only the dead code your own change created.
+6. If implementation proves the spec wrong, stop and report (Herdr) or update the spec's Decisions/Behavior and tell the user (outside Herdr).
 
 ## Phase 3: REVIEW & FIX (bounded loop)
 
-Repeat up to **3 iterations**:
+**Main session (Herdr):** start `reviewer` in a pane split `down` from the coder's pane, and send:
+> You are the `reviewer` agent of a deliver run. Invoke the `deliver` skill and run Phase 3 (REVIEW & FIX) on branch `<branch>` in `<REPO>`
+> against the spec `<spec path>`, diff `<base>...HEAD`. You review and triage; you never edit code or commit.
+> The `coder` agent fixes: send it `herdr agent prompt coder "Fix these findings from <file>: <ids>. Skip: <ids> (reason).
+> Commit, re-run the tests, update the code report, then report with: herdr agent prompt <your pane> \"[deliver:coder] <short result>\""`
+> and end your turn until its report arrives. Write findings to `<spec dir>/<spec name>.review-<n>.md` and keep the spec's Review log updated.
+> When you exit or escalate, report the outcome, the last review file and the AC evidence status. <report line, requester = main>
+
+Then end your turn. On the report: clean exit -> Phase 4. Escalation -> leave `coder` and `reviewer` open for the user to inspect, say so, and stop.
+
+**Loop (whoever reviews).** In Herdr the reviewer is the fresh-context reviewer: steps 2-4 run in its own context
+and fixes go to `coder`. Repeat up to **3 iterations**:
 
 1. **Verify.** Follow `verification-before-completion`: run tests, typecheck, lint, build.
    Collect evidence per acceptance criterion (test name or command output). A criterion without evidence is not done.
@@ -128,16 +220,18 @@ Repeat up to **3 iterations**:
 3. **Triage.** Follow `receiving-code-review`: verify each finding against the code before acting, push back on wrong ones with evidence,
    no performative agreement.
 4. **Fix** Critical and Important findings. Minor ones only if cheap or the user asked. Re-run verification.
-   Delegate fixes to a low-cost subagent as in Phase 2.
+   Delegate fixes to `coder` (Herdr) or a low-cost subagent as in Phase 2.
 5. Append to the spec's Review log: iteration number, findings fixed, findings rejected (with reason), remaining items.
 
 **Exit when:** no Critical/Important findings remain AND every acceptance criterion has passing evidence.
 **Escalate to the user (do not loop further)** when: iteration 3 still has Critical/Important findings, the same finding returns twice,
 or fixing requires changing the spec's goal or scope.
 
-## Phase 4: CREATE MR/PR
+## Phase 4: VERIFY, CLEAN UP, CREATE MR/PR (main session)
 
-After Phase 3 exits cleanly, invoke the `create-mr` skill with the Skill tool to open the MR/PR
+After Phase 3 exits cleanly, run the verification yourself once (`verification-before-completion`): tests, typecheck, lint, build.
+A green report from an agent is not evidence; your own command output is. In Herdr, close the `coder` and `reviewer` panes
+and confirm with `herdr agent list`. Then invoke the `create-mr` skill with the Skill tool to open the MR/PR
 from the current branch into the base branch from Phase 0 (pass it as the target).
 Do NOT ask the user for permission or confirmation: create it directly, and do not run `finishing-a-development-branch`.
 If Phase 3 escalated to the user instead of exiting cleanly, do not create the MR/PR.
@@ -147,7 +241,7 @@ If Phase 3 escalated to the user instead of exiting cleanly, do not create the M
 - What was built, in 2-3 sentences
 - Acceptance criteria status (done / not done, with evidence pointers)
 - Findings rejected or deferred, and why
-- Spec path
+- Spec path, code report and review files
 - MR/PR link
 
 ## Token discipline
@@ -156,5 +250,5 @@ If Phase 3 escalated to the user instead of exiting cleanly, do not create the M
 - Do not restate the spec in chat, link to it.
 - Do not write code into the spec. Do not create a plan file.
 - Skip enrichment skills whose trigger does not apply.
-- Phase 2 coding always runs in a low-cost subagent; the main agent only plans slices and checks reports.
+- Phase 2 coding always runs in the `coder` agent or a low-cost subagent; the main session only orchestrates and checks reports.
 - Small tasks: collapse Phase 1 to a 10-line spec (Goal, Acceptance criteria, Risks) and keep the same Phase 2 and 3.
